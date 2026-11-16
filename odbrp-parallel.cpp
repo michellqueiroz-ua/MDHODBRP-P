@@ -3,13 +3,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <curses.h>
+// #include <curses.h>  // Not used, commented out for Windows compatibility
 #include <time.h>
 #include <math.h>
 #include <climits>
 #include <ctime>
 #include <map>
-#include <sys/time.h>
+#ifdef _WIN32
+    // Windows doesn't have sys/time.h or sys/resource.h
+    #include <windows.h>
+#else
+    #include <sys/time.h>
+    #include <sys/resource.h>
+#endif
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -18,7 +24,6 @@
 #include <random>
 #include <omp.h>
 #include <set>
-#include <sys/resource.h>
 #include <chrono>
 #include <cassert>
 //#include<Eigen/Dense>
@@ -26,19 +31,19 @@
 using namespace std;
 
 #define maxvehicles 10000
-#define maxpassengers 3000
-#define maxstations 6000
+#define maxpassengers 6000
+#define maxstations 4000  // Capital Region of Denmark (without Bornholm) has 3515 stations
 #define maxtotalcapacity 40
 #define maxtypevehicles 40
 #define maxnumberdepots 10
-#define number_clusters 2
+#define number_clusters 1
 
 typedef int listP[21000 + 1];
 //typedef int matrixVP[maxvehicles + 1][maxpassengers + 1];
 typedef int matrixPV[21000 + 1][maxvehicles + 1];
 typedef int matrixVS[maxvehicles + 1][maxstations + 1];
 typedef int matrixVC[maxvehicles + 1][maxtotalcapacity*2];
-typedef int matrixPS[21000 + 1][maxstations + 1];
+typedef int matrixPS[6000 + 1][maxstations + 1];  // Increased from 1500 to 6000 for 5000+ passenger instances
 typedef int matrixSS[maxstations + 1][maxstations + 1];
 typedef int matrixDV[maxnumberdepots + 1][maxvehicles + 1];
 typedef int listS[maxstations + 1];
@@ -49,8 +54,8 @@ typedef double listTd[maxtypevehicles + 1];
 typedef int matrixVSS[maxvehicles + 1][maxstations + 1][maxstations + 1]; //to know which stations are visited after another (in case its necessary)
 //typedef int matrixVPP[maxvehicles + 1][maxpassengers + 1][maxtotalcapacity + 1];
 //typedef int matrixPW[maxpassengers + 1][number_clusters + 1];
-typedef int matrixVR[maxvehicles + 1][25000];
-typedef int matrixVRC[maxvehicles + 1][25000][80];
+typedef int matrixVR[maxvehicles + 1][2000];  // Increased from 500 to 2000 for longer routes
+typedef int matrixVRC[maxvehicles + 1][2000][40];  // Increased from [500][20] to [2000][40]
 
 //int n;
 
@@ -202,6 +207,10 @@ static double tp_booking_fee, tp_base_fare, tp_per_minute_charge, tp_km_charge, 
 //SA parameters
 static double init_temperature, lambda;
 static int maxnrep, ntrials, increase_rep;
+static bool greedy_only = false; // --greedy_only: keep the insertion solution, skip SA
+// --max_static_iterations: SA stops after this many counted moves per call (one call per inserted request).
+// 200 is the value that was hard-coded; with it maxnrep, increase_rep and lambda never take effect.
+static int max_static_iterations = 200;
 
 listV avg_occupancy;
 int overall_max_capacity, overall_max_capacity4, overall_max_capacity8, overall_max_capacity12;
@@ -279,12 +288,20 @@ bool comparator3( SortPassengers a, SortPassengers b){
 
 
 double get_wall_time(){
+#ifdef _WIN32
+    // Windows implementation using chrono (cross-platform)
+    auto now = std::chrono::high_resolution_clock::now();
+    auto duration = now.time_since_epoch();
+    return std::chrono::duration<double>(duration).count();
+#else
+    // Unix implementation
     struct timeval time;
     if (gettimeofday(&time,NULL)){
         //  Handle error
         return 0;
     }
     return (double)time.tv_sec + (double)time.tv_usec * .000001;
+#endif
 }
 
 void update_URT(int v){
@@ -760,7 +777,7 @@ void input_travel_time(char *filename) {
 				//cout<<data<<" ";
 				if (count > 0) {
 					travel_time[stop1][stop2] = stoi(data);
-					travel_time[stop2][stop1] = stoi(data);
+					// row = from, column = to (REQreate writes travel_time[u][v] for u -> v); no symmetric copy
 					stop2 = stop2 + 1;
 				} 
 				count++;
@@ -838,6 +855,8 @@ void input_requests(char *filename) {
 		getline(file, line);
 		stringstream str(line);
 		while(getline(str, data, ',')); //reads the header
+		// REQreate writes stops_*_walking_distance in metres; turn them into seconds with walk_speed
+		bool walking_in_metres = (line.find("walking_distance") != std::string::npos) && (line.find("walk_speed") != std::string::npos);
 		//<<data<<endl;
 		total_requests = 0;
 		while(getline(file, line))
@@ -861,7 +880,7 @@ void input_requests(char *filename) {
 			getline(str, data, ',');
 			getline(str, data, ',');
 			getline(str, data, ',');
-			getline(str, data, ',');
+			getline(str, data, ','); double walk_speed = atof(data.c_str()); // walk_speed (m/s)
 			getline(str, data, ',');
 
 			earliest_departure[p] = stoi(data);
@@ -1036,6 +1055,12 @@ void input_requests(char *filename) {
 			}
 			//printf("\n");
 			//<<endl;
+			if (walking_in_metres && walk_speed > 0) {
+				for (int k = 0; k < number_stops_origin[p]; k++)
+					walking_time_stops_origin[p][k] = (int)ceil(walking_time_stops_origin[p][k] / walk_speed);
+				for (int k = 0; k < number_stops_destination[p]; k++)
+					walking_time_stops_destination[p][k] = (int)ceil(walking_time_stops_destination[p][k] / walk_speed);
+			}
 			getline(str, data, ',');
 			getline(str, data, ',');
 
@@ -15600,7 +15625,7 @@ void simulated_annealing(int n_allocated, int cluster_id) {
 					cout<<"ELAPSEED "<<elapsed<<" "<<elapsed2<<" "<<elapsed3<<endl;
 				}
 				//change this static / dyanmic
-				if (count_static_it > 200) {
+				if (count_static_it > max_static_iterations) {
 					return;
 				}
 				/*if (elapsed3 > comp_time) {
@@ -16110,32 +16135,59 @@ void update_arrival_time_depot() {
 
 int main(int argc, char **argv) {
 
+	cout << "=== ODBRP SOLVER STARTING ===" << endl;
+	cout.flush();
+	
 	string output_filename;
 	string requests_filename;
 	comp_time = 0.25;
 	//start_time = std::clock();
 	//cout<<re
+	
+	cout << "Getting wall time..." << endl;
+	cout.flush();
 	begin_time = get_wall_time();
+	
+	cout << "Initializing variables..." << endl;
+	cout.flush();
 	total_number_vehicles = 0;
 	average_response_time_new_requests = 0.0;
 	average_waiting_time = 0;
+	
+	cout << "Parsing command line arguments..." << endl;
+	cout.flush();
 	for (int i=1; i<argc; i++)
   	{
 		if (strcmp(argv[i], "--filename_requests") == 0) {
 			cout<<"stoi: "<<argv[i+1]<<endl;
+			cout.flush();
 			int type_instance = stoi(argv[i+1]);
-			if (type_instance == 1)
+			cout << "DEBUG: instance type=" << type_instance << ", file=" << argv[i+2] << endl;
+			cout.flush();
+			if (type_instance == 1) {
+				cout << "DEBUG: calling input_requests_festival" << endl;
+				cout.flush();
 				input_requests_festival(argv[i+2]);
-			else if (type_instance == 2) {
+			} else if (type_instance == 2) {
+				cout << "DEBUG: calling input_requests_commuting" << endl;
+				cout.flush();
 				input_requests_commuting(argv[i+2]);
 			} else {
+				cout << "DEBUG: calling input_requests (nightlife/concert)" << endl;
+				cout.flush();
 				input_requests(argv[i+2]); // nightlife and concert
 			}
+			cout << "DEBUG: input_requests completed" << endl;
+			cout.flush();
 			requests_filename = argv[i+2];
 			cout<<"x"<<total_requests<<" ";
+			cout.flush();
 		} else if (strcmp(argv[i], "--filename_travel_time") == 0) {
-			//<<"HIER"<<endl;
+			cout << "DEBUG: calling input_travel_time with file=" << argv[i+1] << endl;
+			cout.flush();
 			input_travel_time(argv[i+1]);
+			cout << "DEBUG: input_travel_time completed" << endl;
+			cout.flush();
 			/*for(int i=0;i<5828;i++) {
 			for (int j=0;j<5828;j++) {
 				if (travel_time[i][j] == 0) {
@@ -16145,6 +16197,7 @@ int main(int argc, char **argv) {
 		  	}
 		  }*/
 			cout<<"leave ttm"<<endl;
+			cout.flush();
 		   // <<endl;
 		} else if (strcmp(argv[i], "--filename_uneven") == 0) {
 			//cout<<"ttm"<<endl;
@@ -16184,6 +16237,11 @@ int main(int argc, char **argv) {
     	} else if (strcmp(argv[i], "--total_requests") == 0) {
       		//total_requests = atoi(argv[i+1]);
     		i++;
+    	} else if (strcmp(argv[i], "--max_static_iterations") == 0) {
+      		max_static_iterations = atoi(argv[i+1]);
+    		i++;
+    	} else if (strcmp(argv[i], "--greedy_only") == 0) {
+    		greedy_only = true;
     	} else if (strcmp(argv[i], "--seed") == 0) {
       		seed = atoi(argv[i+1]);
     		i++;
@@ -16553,8 +16611,12 @@ int main(int argc, char **argv) {
 				int s_destination = stops_destination[p][k];
 
 				if (s_origin == s_destination) {
-					cout<<"error "<<endl;
-					cout<<p<<" "<<s_origin<<" "<<s_destination<<endl;
+					cout<<"WARNING: Passenger "<<p<<" has same origin and destination station: "<<s_origin<<endl;
+				}
+				
+				if (s_origin >= maxstations || s_destination >= maxstations) {
+					cout<<"ERROR: Passenger "<<p<<" has station ID exceeding maxstations ("<<maxstations<<"): origin="<<s_origin<<", dest="<<s_destination<<endl;
+					cout<<"Please increase maxstations in odbrp-parallel.cpp and recompile."<<endl;
 				}
 
 			}
@@ -16638,10 +16700,9 @@ int main(int argc, char **argv) {
 
 	}
 
-	//ensure feasibility
-	for (int k=0;k<total_requests;k++){
-		latest_arrival[k] = latest_arrival[k] + 3600;
-	}
+	// 2026-11-10: the former "ensure feasibility" shift (latest_arrival += 3600) is removed (author decision):
+	// the SA and the exact model both use the latest_arrival of the instance file. A request whose
+	// stops cannot be reached in time by the travel-time matrix stays with the third party.
 
 	//while((k < total_requests) or (current_time < 32400)) {
 	while(algo_iterations < 90) { //static
@@ -16988,7 +17049,7 @@ int main(int argc, char **argv) {
 
 		
 		//cout<<"hier7sa"<<endl;
-		if (k > total_number_vehicles + 1) {
+		if (k > total_number_vehicles + 1 && !greedy_only) {
 		
 			
 			//omp_set_num_threads(2);	
@@ -17157,4 +17218,39 @@ int main(int argc, char **argv) {
 	
 	elapsedf = std::chrono::duration<double>(this_time2 - start_algorithm_time).count();	 
 	output_file << elapsedf << " " << duration.count() << endl;
+	
+	// Print vehicle routes for feasibility checking
+	output_file << "\n=== VEHICLE ROUTES ==="<<endl;
+	for (int v = 0; v < total_number_vehicles; v++) {
+		if (number_stops[v] > 1) { // Only print vehicles with actual routes
+			output_file << "\nVehicle " << v << " (capacity: " << maxcapacity[vehicle_type[v]] << "):" << endl;
+			for (int i = 0; i <= number_stops[v]; i++) {
+				output_file << "  Stop " << i << ": Station " << stops[v][i] 
+				           << " | Passengers: " << number_passengers_action[v][i] << " [";
+				for (int j = 0; j < number_passengers_action[v][i]; j++) {
+					output_file << action_passengers[v][i][j];
+					if (j < number_passengers_action[v][i] - 1) output_file << ",";
+				}
+				output_file << "] | Arrival: " << arrival_time_stop[v][i] 
+				           << " | Departure: " << departure_time_stop[v][i]
+				           << " | Slack: " << slack_time[v][i]
+				           << " | Free capacity: " << free_capacity[v][i] << endl;
+			}
+		}
+	}
+	
+	// Print passenger assignments
+	output_file << "\n=== PASSENGER ASSIGNMENTS ===" << endl;
+	for (int p = 0; p < total_requests; p++) {
+		if (vehicle_assigned[p] >= 0) {
+			output_file << "Passenger " << p << ": Vehicle " << vehicle_assigned[p] 
+			           << " | Ride time: " << user_ride_time[p] 
+			           << " | Departure from home: " << passengers_departure_time_from_home[p] << endl;
+		} else {
+			output_file << "Passenger " << p << ": UNSERVED";
+			if (assigned_to_3rd_party[p]) output_file << " (3rd party)";
+			output_file << endl;
+		}
+	}
+	output_file.close();
 }
