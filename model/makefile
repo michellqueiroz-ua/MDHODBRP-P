@@ -11,15 +11,15 @@ GUROBI_LIB := -L$(GUROBI_HOME)/lib -lgurobi120 -lgurobi_c++
 CXX = g++
 
 # Compiler flags
-CXXFLAGS = -m64 -g -std=c++11 -I$(GUROBI_INCLUDE) -mcmodel=medium
+CXXFLAGS = -std=c++11 -O2 -Wall -Wextra -I$(GUROBI_INCLUDE)
 
 LDFLAGS += -Wl,--no-relax -Wl,-rpath,$(GUROBI_HOME)/lib
 
 # Target executable name
-TARGET = my_gurobi_program
+TARGET = model_v2
 
 # Source files
-SRC = MDHODBRP_model.cpp
+SRC = MDHODBRP_model_v2.cpp
 
 # Object files
 OBJ = $(SRC:.cpp=.o)

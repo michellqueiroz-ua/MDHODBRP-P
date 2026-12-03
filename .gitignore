@@ -1,0 +1,19 @@
+# Ignore the nested LaTeX repository so it doesn't get tracked by this repo
+ODBRP-SMO/
+
+# Compiled binaries and caches
+mdodbrp_static
+a.out
+model/model_v2
+*.exe
+*.o
+*.a
+__pycache__/
+*.pyc
+
+# Verbose HPC job logs and full route dumps (keep results_static/kpi, passengers, summary_kpi.csv)
+results_static/logs/
+results_static/full/
+Output_*.out
+Output_*.err
+
