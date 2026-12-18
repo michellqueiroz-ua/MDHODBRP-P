@@ -211,6 +211,19 @@ static bool greedy_only = false; // --greedy_only: keep the insertion solution, 
 // --max_static_iterations: SA stops after this many counted moves per call (one call per inserted request).
 // 200 is the value that was hard-coded; with it maxnrep, increase_rep and lambda never take effect.
 static int max_static_iterations = 200;
+// --time_limit S (seconds, 0 = none): wall-clock budget for the whole search. SA rounds stop early once it is
+// passed, and the outer loop runs past its usual 90 iterations until the budget is used. Iteration 1 tries every request,
+// so the result is a full solution (requests not placed count as unserved). Output format is unchanged.
+static double time_limit = 0.0;
+// --profile_file PATH: a line "iteration elapsed_s served sum_user_ride_time_of_served" whenever the solution changed,
+// then "END iterations elapsed_s time_limit_hit". Lets runs at several budgets share one anytime curve.
+static std::string profile_filename;
+static std::chrono::high_resolution_clock::time_point algo_start_tp;
+static bool algo_start_set = false;
+static double seconds_since_algo_start() {
+	if (!algo_start_set) return 0.0;
+	return std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - algo_start_tp).count();
+}
 
 listV avg_occupancy;
 int overall_max_capacity, overall_max_capacity4, overall_max_capacity8, overall_max_capacity12;
@@ -15628,6 +15641,9 @@ void simulated_annealing(int n_allocated, int cluster_id) {
 				if (count_static_it > max_static_iterations) {
 					return;
 				}
+				if (time_limit > 0 && seconds_since_algo_start() >= time_limit) {
+					return;
+				}
 				/*if (elapsed3 > comp_time) {
 					return;
 				}*/
@@ -16242,6 +16258,12 @@ int main(int argc, char **argv) {
     		i++;
     	} else if (strcmp(argv[i], "--greedy_only") == 0) {
     		greedy_only = true;
+    	} else if (strcmp(argv[i], "--time_limit") == 0) {
+    		time_limit = atof(argv[i+1]);
+    		i++;
+    	} else if (strcmp(argv[i], "--profile_file") == 0) {
+    		profile_filename = argv[i+1];
+    		i++;
     	} else if (strcmp(argv[i], "--seed") == 0) {
       		seed = atoi(argv[i+1]);
     		i++;
@@ -16647,6 +16669,13 @@ int main(int argc, char **argv) {
 	//start_algorithm_time = std::clock();
 	auto start_algorithm_time = std::chrono::high_resolution_clock::now();
 	auto start_time_chrono = std::chrono::high_resolution_clock::now();
+	algo_start_tp = start_algorithm_time;
+	algo_start_set = true;
+	std::ofstream profile_out;
+	if (!profile_filename.empty()) profile_out.open(profile_filename, std::ios::trunc);
+	bool time_limit_hit = false;
+	int prof_last_served = -1;
+	long long prof_last_urt = -1;
 	double p_elapsed_algo_time, difference_elapsed, difference_updated, p_updated_cluster;
 	p_elapsed_algo_time = 0;
 	p_updated_cluster = current_time;
@@ -16705,7 +16734,8 @@ int main(int argc, char **argv) {
 	// stops cannot be reached in time by the travel-time matrix stays with the third party.
 
 	//while((k < total_requests) or (current_time < 32400)) {
-	while(algo_iterations < 90) { //static
+	// static: 90 iterations; with --time_limit the loop runs until the budget is used (break at the end of the body)
+	while(algo_iterations < 90 || time_limit > 0) { //static
 		algo_iterations++;
 
 	//while(current_time < 28800) {
@@ -17091,6 +17121,29 @@ int main(int argc, char **argv) {
 			current_time += difference_elapsed;*/
 
 		p_elapsed_algo_time = l_elapsed_algo_time;
+
+		if (profile_out.is_open()) {
+			int served_now = 0;
+			long long urt_now = 0; // sum of user ride times of served requests (total_user_ride_time is only set at the end)
+			for (int pp = 0; pp < total_requests; pp++) {
+				if (vehicle_assigned[pp] != -1) {
+					served_now++;
+					urt_now += user_ride_time[pp];
+				}
+			}
+			// only when the solution changed, so long budgets on small instances keep the file short
+			if (served_now != prof_last_served || urt_now != prof_last_urt) {
+				profile_out << algo_iterations << " " << l_elapsed_algo_time << " " << served_now << " "
+				            << urt_now << "\n";
+				profile_out.flush();
+				prof_last_served = served_now;
+				prof_last_urt = urt_now;
+			}
+		}
+		if (time_limit > 0 && l_elapsed_algo_time >= time_limit) {
+			time_limit_hit = true;
+			break;
+		}
 		
 		//update_current_position();
 		
@@ -17102,6 +17155,11 @@ int main(int argc, char **argv) {
 
 
 	//cout<<"END"<<endl;
+	if (profile_out.is_open()) {
+		profile_out << "END " << algo_iterations << " " << seconds_since_algo_start() << " "
+		            << (time_limit_hit ? 1 : 0) << "\n";
+		profile_out.close();
+	}
 	update_arrival_time_depot();
 	update_direct_travel_times();
 	
